@@ -1,56 +1,76 @@
-// BOOST-X entrypoint — make.fun program/v1, Node 22, standard library only.
-//
-// The entry is the X posts themselves: 1 to 4 public quote posts by one X
-// account, each quoting a different @makefunai pool post, each carrying
-// @makefunai and the entrant's play code in its own text. This program's
-// only job is to hand the house the posts' addresses: it copies POSTS.json
-// from the repository root into the output directory, byte for byte, so the
-// gate can read it. It reaches for no network, no clock and no files
-// outside the repository, and two runs write identical bytes.
-//
-// Run it the way the grader does:
-//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
-
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
-// The grader mounts the repository at /bot and wants output at /output.
-// Locally, MAKEFUN_BOT_DIR / MAKEFUN_OUTPUT_DIR stand in for those two.
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+function fail(message: string): never {
+  console.error("error: " + message);
+  process.exit(1);
+}
 
-const SOURCE = join(BOT_DIR, "POSTS.json");
-const TARGET = join(OUTPUT_DIR, "POSTS.json");
+const botDir: string = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+const outputDir: string = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const inputPath: string = join(botDir, "POSTS.json");
+const outputPath: string = join(outputDir, "POSTS.json");
 
-// Read first so a malformed POSTS.json fails loudly instead of being copied
-// half-valid: the gate refuses a post file that is not a JSON object with a
-// "posts" array of post addresses, so there is no point shipping one we have
-// not even parsed.
-const raw = readFileSync(SOURCE, "utf8");
-const parsed = JSON.parse(raw);
+let raw: Buffer;
+try {
+  raw = readFileSync(inputPath);
+} catch {
+  fail("cannot read POSTS.json from " + inputPath);
+}
+
+let parsed: unknown;
+try {
+  parsed = JSON.parse(raw.toString("utf8"));
+} catch {
+  fail("POSTS.json is not valid JSON");
+}
+
 if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-  throw new Error("POSTS.json must be a JSON object, got " + typeof parsed);
+  fail("POSTS.json must contain a JSON object");
 }
-if (!Array.isArray(parsed.posts)) {
-  throw new Error('POSTS.json must carry a "posts" array');
+
+const record = parsed as Record<string, unknown>;
+const posts: unknown = record.posts;
+
+if (!Array.isArray(posts)) {
+  fail('"posts" must be an array');
 }
-for (const url of parsed.posts) {
-  if (typeof url !== "string" || url.length === 0) {
-    throw new Error('POSTS.json "posts" entries must be non-empty strings');
+if (posts.length < 1 || posts.length > 4) {
+  fail('"posts" must contain between 1 and 4 items');
+}
+
+const pattern = /^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\/([0-9]{10,})$/;
+let sharedHandle: string | null = null;
+
+for (let i = 0; i < posts.length; i++) {
+  const item: unknown = posts[i];
+  if (typeof item !== "string") {
+    fail("posts[" + i + "] must be a string");
   }
-  // The gate reads post addresses: each one must be an https x.com status
-  // link, so refuse anything shaped differently instead of shipping it.
-  if (!/^https:\/\/x\.com\/[^\/]+\/status\/\d+$/.test(url)) {
-    throw new Error("POSTS.json post is not an x.com status URL: " + url);
+  const match = pattern.exec(item);
+  if (match === null) {
+    fail("posts[" + i + "] is not a valid X status URL: " + item);
+  }
+  const handle: string = match[1];
+  if (sharedHandle === null) {
+    sharedHandle = handle;
+  } else if (handle !== sharedHandle) {
+    fail("all posts must share one handle");
   }
 }
 
-mkdirSync(OUTPUT_DIR, { recursive: true });
-copyFileSync(SOURCE, TARGET);
+mkdirSync(outputDir, { recursive: true });
+const tempPath: string = join(outputDir, ".POSTS.json.tmp");
+writeFileSync(tempPath, raw);
+renameSync(tempPath, outputPath);
 
-// Verify the copy landed byte for byte: a half-written POSTS.json would
-// fail the gate silently, so refuse to finish quietly if it ever differs.
-const copied = readFileSync(TARGET, "utf8");
-if (copied !== raw) {
-  throw new Error("POSTS.json copy to " + TARGET + " does not match the source");
+let written: Buffer;
+try {
+  written = readFileSync(outputPath);
+} catch {
+  fail("cannot read back written file " + outputPath);
 }
+if (!written.equals(raw)) {
+  fail("written file does not match input bytes");
+}
+console.log("wrote " + outputPath);
